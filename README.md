@@ -121,6 +121,11 @@ py -3 install.py --uninstall
 py -3 -m unittest discover -s tests
 ```
 
+## Contributors
+
+- [Mini-Touch](https://github.com/Mini-Touch) — project owner
+- Grok 4.7 — wrote the hook, the Cursor extension, and the installers for the other coding agents
+
 ## License
 
 MIT. The videos stay on YouTube. This project only opens them.
