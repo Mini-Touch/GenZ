@@ -1,0 +1,27 @@
+{
+  "delay_seconds": 10,
+  "muted": true,
+  "stale_seconds": 1200,
+  "videos": [
+    {
+      "id": "0c4KWfPhgWA",
+      "title": "Minecraft parkour, 1 hour",
+      "start_max": 180
+    },
+    {
+      "id": "85z7jqGAGcc",
+      "title": "Minecraft parkour, 2 hours",
+      "start_max": 180
+    },
+    {
+      "id": "n_Dv4JMiwK8",
+      "title": "Relaxing Minecraft parkour",
+      "start_max": 180
+    },
+    {
+      "id": "wi8PMIPzZ94",
+      "title": "Rainy Minecraft parkour, 2 hours",
+      "start_max": 180
+    }
+  ]
+}

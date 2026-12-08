@@ -1,0 +1,15 @@
+{
+  "name": "genz",
+  "displayName": "GenZ",
+  "description": "Opens a parkour video in Cursor's built-in browser while the agent works, then closes it.",
+  "version": "0.1.0",
+  "publisher": "minitouch",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js"
+}
