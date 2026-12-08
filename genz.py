@@ -27,6 +27,17 @@ ACTIVITY_EVENTS = {"beforeSubmitPrompt", "preToolUse", "subagentStart"}
 CLEAR_EVENTS = {"stop", "sessionEnd"}
 
 BROWSER_ID = "genz"
+SIGNIN_URL = (
+    "https://accounts.google.com/ServiceLogin?service=youtube"
+    "&continue=https%3A%2F%2Fwww.youtube.com%2F"
+)
+CURSOR_EVENTS = {
+    "beforeSubmitPrompt",
+    "preToolUse",
+    "subagentStart",
+    "stop",
+    "sessionEnd",
+}
 
 DEFAULT_VIDEOS = (
     {"id": "0c4KWfPhgWA", "title": "Minecraft parkour, 1 hour", "start_max": 180},
@@ -37,9 +48,11 @@ DEFAULT_VIDEOS = (
 
 HELP = """GenZ plays a YouTube parkour video while the Cursor agent works.
 
-Install:  py -3 install.py
-Check:    py -3 genz.py --check
-Close:    py -3 genz.py --close
+Install:      py -3 install.py
+Sign in:      py -3 genz.py --signin
+Done signing: py -3 genz.py --signin-done
+Check:        py -3 genz.py --check
+Close:        py -3 genz.py --close
 """
 
 
@@ -90,6 +103,7 @@ def default_config() -> dict:
     return {
         "delay_seconds": 10,
         "muted": True,
+        "browser": "",
         "stale_seconds": 1200,
         "videos": [dict(item) for item in DEFAULT_VIDEOS],
     }
@@ -111,6 +125,7 @@ def load_config() -> dict:
     config["delay_seconds"] = clamp_int(config["delay_seconds"], 0, 600, 10)
     config["stale_seconds"] = clamp_int(config["stale_seconds"], 60, 86400, 1200)
     config["muted"] = bool(config["muted"])
+    config["browser"] = str(config.get("browser") or "")
     videos = []
     for item in config["videos"] or []:
         if isinstance(item, str):
@@ -251,6 +266,43 @@ def conversation_key(event: dict) -> str:
     return ""
 
 
+def canonical_event(name: str) -> str:
+    """Map every agent's event name onto the Cursor names GenZ already handles."""
+    if name in CURSOR_EVENTS or name in ACTIVITY_EVENTS or name in CLEAR_EVENTS:
+        return name
+    key = name.strip().lower().replace("_", "")
+    table = {
+        "beforesubmitprompt": "beforeSubmitPrompt",
+        "userpromptsubmit": "beforeSubmitPrompt",
+        "input": "beforeSubmitPrompt",
+        "pretooluse": "preToolUse",
+        "posttooluse": "preToolUse",
+        "subagentstart": "subagentStart",
+        "preinvocation": "preToolUse",
+        "toolcall": "preToolUse",
+        "stop": "stop",
+        "interrupt": "stop",
+        "agentsettled": "stop",
+        "sessionend": "sessionEnd",
+        "sessionshutdown": "sessionEnd",
+    }
+    return table.get(key, name)
+
+
+def player_for(original_name: str) -> str:
+    """Cursor's own events use its Browser tab. Every other agent uses the saved window."""
+    if original_name in CURSOR_EVENTS:
+        return "cursor"
+    return "system"
+
+
+def prepare_event(event: dict) -> dict:
+    original = str(event.get("hook_event_name") or "")
+    event["_player"] = player_for(original)
+    event["hook_event_name"] = canonical_event(original)
+    return event
+
+
 def infer_event_name(event: dict) -> dict:
     if event.get("hook_event_name"):
         return event
@@ -276,21 +328,30 @@ def hook_response(event_name: str) -> dict:
     return {}
 
 
-def apply_activity(state: dict, key: str, now: float) -> bool:
+def apply_activity(state: dict, key: str, now: float, player: str = "cursor") -> bool:
     sessions = state["sessions"]
     created = key not in sessions
     if created:
-        sessions[key] = {"started": now, "seen": now}
+        sessions[key] = {"started": now, "seen": now, "player": player}
         if len(sessions) == 1:
             state["dismissed"] = False
     else:
         row = sessions.get(key)
         if not isinstance(row, dict):
-            sessions[key] = {"started": now, "seen": now}
+            sessions[key] = {"started": now, "seen": now, "player": player}
         else:
             row["seen"] = now
             row.setdefault("started", now)
+            row.setdefault("player", player)
     return created
+
+
+def session_players(state: dict) -> set[str]:
+    found = set()
+    for row in state["sessions"].values():
+        if isinstance(row, dict):
+            found.add(str(row.get("player") or "cursor"))
+    return found
 
 
 def apply_stop(state: dict, key: str) -> None:
@@ -439,31 +500,197 @@ def release_waiter() -> None:
             write_state(state)
 
 
-def open_video() -> None:
-    url = choose_url(load_config())
+def hold_path() -> Path:
+    return genz_home() / "hold.json"
+
+
+def hold_open() -> bool:
+    path = hold_path()
+    if not path.exists():
+        return False
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    return isinstance(loaded, dict) and bool(loaded.get("hold"))
+
+
+def set_hold(hold: bool) -> None:
+    genz_home().mkdir(parents=True, exist_ok=True)
+    hold_path().write_text(json.dumps({"hold": hold}), encoding="utf-8")
+
+
+def profile_dir() -> Path:
+    return genz_home() / "browser-profile"
+
+
+def browser_disabled() -> bool:
+    return os.environ.get("GENZ_DISABLE_BROWSER") == "1"
+
+
+def system_exe(relative: str) -> str:
+    root = os.environ.get("SystemRoot") or r"C:\Windows"
+    return str(Path(root) / relative)
+
+
+def browser_candidates() -> list[Path]:
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    program_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local = os.environ.get("LocalAppData", "")
+    return [
+        Path(program_files_x86) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        Path(program_files) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        Path(program_files) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(program_files_x86) / "Google" / "Chrome" / "Application" / "chrome.exe",
+        Path(local) / "Google" / "Chrome" / "Application" / "chrome.exe",
+    ]
+
+
+def find_system_browser() -> Path | None:
+    custom = str(load_config().get("browser") or "")
+    if custom and Path(custom).is_file():
+        return Path(custom)
+    for candidate in browser_candidates():
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def system_browser_pids() -> list[int]:
+    if sys.platform != "win32" or browser_disabled():
+        return []
+    powershell = system_exe(r"System32\WindowsPowerShell\v1.0\powershell.exe")
+    command = (
+        "$marker = $env:GENZ_BROWSER_MARKER; "
+        "Get-CimInstance Win32_Process | "
+        "Where-Object { $_.CommandLine -and $_.CommandLine.Contains($marker) } | "
+        "ForEach-Object { $_.ProcessId }"
+    )
+    try:
+        result = subprocess.run(
+            [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            env={**os.environ, "GENZ_BROWSER_MARKER": str(profile_dir())},
+            creationflags=no_window_flag(),
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"process scan failed: {exc}")
+        return []
+    pids = []
+    for line in (result.stdout or "").splitlines():
+        number = as_int(line.strip(), 0)
+        if number > 0:
+            pids.append(number)
+    return pids
+
+
+def close_system_browser() -> None:
+    if browser_disabled():
+        log("system browser close skipped")
+        return
+    for pid in system_browser_pids():
+        if sys.platform != "win32":
+            continue
+        try:
+            subprocess.run(
+                [system_exe(r"System32\taskkill.exe"), "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                creationflags=no_window_flag(),
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            log(f"taskkill {pid} failed: {exc}")
+    log("closed saved browser window")
+
+
+def open_system_browser(url: str) -> None:
+    """Open YouTube in the saved GenZ profile so a login survives the next run."""
+    if browser_disabled():
+        log("system browser launch skipped")
+        return
+    if sys.platform != "win32":
+        log("saved browser window is implemented for Windows")
+        return
+    exe = find_system_browser()
+    if exe is None:
+        log("Edge or Chrome was not found")
+        return
+    close_system_browser()
+    profile = profile_dir()
+    profile.mkdir(parents=True, exist_ok=True)
+    try:
+        subprocess.Popen(
+            [
+                str(exe),
+                f"--user-data-dir={profile}",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-session-crashed-bubble",
+                "--autoplay-policy=no-user-gesture-required",
+                "--new-window",
+                f"--app={url}",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+    except OSError as exc:
+        log(f"saved browser launch failed: {exc}")
+        return
+    log("opened saved browser profile")
+
+
+def show_video() -> None:
+    if hold_open():
+        log("youtube sign-in is open; leaving it alone")
+        return
     with FileLock():
         state = read_state()
-        if not state["sessions"]:
+        players = session_players(state)
+        if not players:
             return
         state["browser_open"] = True
         state["browser_id"] = BROWSER_ID
-        state["dismissed"] = False
+        state["shown"] = sorted(players)
         write_state(state)
-    request_browser("open", url, BROWSER_ID)
+    url = choose_url(load_config())
+    if "cursor" in players:
+        request_browser("open", url, BROWSER_ID)
+    if "system" in players:
+        open_system_browser(url)
+
+
+def hide_players(players: set[str]) -> None:
+    if not players or hold_open():
+        if players and hold_open():
+            log("not closing during youtube sign-in")
+        return
+    if "cursor" in players:
+        request_browser("close", "", BROWSER_ID)
+    if "system" in players:
+        close_system_browser()
 
 
 def close_video() -> None:
     with FileLock():
         state = read_state()
-        opened = bool(state.get("browser_open"))
-        browser_id = str(state.get("browser_id") or BROWSER_ID)
+        shown = set(state.get("shown") or [])
+        state["shown"] = []
         state["browser_open"] = False
         write_state(state)
-    if opened:
-        request_browser("close", "", browser_id)
+    hide_players(shown)
 
 
 def tick() -> str:
+    if hold_open():
+        return "wait"
     config = load_config()
     now = time.time()
     with FileLock():
@@ -489,7 +716,7 @@ def run_waiter() -> None:
                 close_video()
                 return
             if action == "open":
-                open_video()
+                show_video()
                 continue
             time.sleep(0.4)
     finally:
@@ -512,20 +739,23 @@ def handle_event(event: dict) -> None:
         state = read_state()
         config = load_config()
         prune_stale(state, now, float(config["stale_seconds"]))
+        player = str(event.get("_player") or "cursor")
         if name in ACTIVITY_EVENTS:
-            created = apply_activity(state, key, now)
+            created = apply_activity(state, key, now, player)
             if created:
-                log(f"active {name} {key}")
+                log(f"active {name} {key} {player}")
             spawn = not pid_alive(int(state.get("waiter_pid") or 0))
             write_state(state)
+            gone = set()
         else:
+            before = session_players(state)
             apply_stop(state, key)
+            gone = before - session_players(state)
             log(f"{name} {key} sessions {len(state['sessions'])}")
             write_state(state)
-            should_close = not state["sessions"]
             spawn = False
-    if name in CLEAR_EVENTS and should_close:
-        close_video()
+    if gone:
+        hide_players(gone)
         return
     if spawn:
         spawn_waiter()
@@ -550,7 +780,7 @@ def read_event() -> dict:
             return {}
     if not isinstance(loaded, dict):
         return {}
-    return infer_event_name(loaded)
+    return prepare_event(infer_event_name(loaded))
 
 
 def emit(payload: dict) -> None:
@@ -578,6 +808,24 @@ def run_check() -> int:
     return 0 if installed else 1
 
 
+def run_signin() -> int:
+    set_hold(True)
+    request_browser("signin", SIGNIN_URL, BROWSER_ID)
+    open_system_browser(SIGNIN_URL)
+    print("Sign in to YouTube in the window that opened.")
+    print("GenZ will not close it while you sign in, and the profile keeps the login.")
+    print("When you are done, run: py -3 genz.py --signin-done")
+    return 0
+
+
+def run_signin_done() -> int:
+    set_hold(False)
+    request_browser("close", "", BROWSER_ID)
+    close_system_browser()
+    print("Sign-in finished. Later videos use the same login.")
+    return 0
+
+
 def run_close() -> int:
     with FileLock():
         state = read_state()
@@ -599,6 +847,10 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             log_exc()
         return 0
+    if "--signin" in args:
+        return run_signin()
+    if "--signin-done" in args:
+        return run_signin_done()
     if "--close" in args:
         return run_close()
     if "--check" in args:

@@ -2,7 +2,7 @@
   "name": "genz",
   "displayName": "GenZ",
   "description": "Opens a parkour video in Cursor's built-in browser while the agent works, then closes it.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "minitouch",
   "license": "MIT",
   "engines": {
@@ -10,6 +10,18 @@
   },
   "categories": ["Other"],
   "extensionKind": ["ui"],
-  "activationEvents": ["onStartupFinished"],
-  "main": "./extension.js"
+  "activationEvents": ["onStartupFinished", "onCommand:genz.signIn", "onCommand:genz.signInDone"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "genz.signIn",
+        "title": "GenZ: Sign in to YouTube"
+      },
+      {
+        "command": "genz.signInDone",
+        "title": "GenZ: Done signing in"
+      }
+    ]
+  }
 }

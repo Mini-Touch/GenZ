@@ -96,6 +96,65 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(genz.hook_response("beforeSubmitPrompt"), {"continue": True})
         self.assertNotIn("permission", genz.hook_response("preToolUse"))
 
+    def test_other_agents_use_the_saved_window(self) -> None:
+        started = genz.prepare_event({"hook_event_name": "UserPromptSubmit", "session_id": "s"})
+        self.assertEqual(started["hook_event_name"], "beforeSubmitPrompt")
+        self.assertEqual(started["_player"], "system")
+        stopped = genz.prepare_event({"hook_event_name": "Stop", "session_id": "s"})
+        self.assertEqual(stopped["hook_event_name"], "stop")
+        self.assertEqual(stopped["_player"], "system")
+        antigravity = genz.prepare_event({"hook_event_name": "PreInvocation"})
+        self.assertEqual(antigravity["hook_event_name"], "preToolUse")
+        self.assertEqual(antigravity["_player"], "system")
+        cursor = genz.prepare_event({"hook_event_name": "stop", "conversation_id": "c"})
+        self.assertEqual(cursor["_player"], "cursor")
+
+    def test_one_agent_stopping_leaves_the_other_open(self) -> None:
+        state = genz.empty_state()
+        genz.apply_activity(state, "cursor-chat", 1.0, "cursor")
+        genz.apply_activity(state, "claude", 1.0, "system")
+        before = genz.session_players(state)
+        genz.apply_stop(state, "claude")
+        self.assertEqual(before - genz.session_players(state), {"system"})
+        self.assertIn("cursor-chat", state["sessions"])
+
+    def test_sign_in_hold_does_not_close_the_browser(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            previous_home = os.environ.get("GENZ_HOME")
+            previous_disable = os.environ.get("GENZ_DISABLE_BROWSER")
+            os.environ["GENZ_HOME"] = temporary
+            os.environ.pop("GENZ_DISABLE_BROWSER", None)
+            try:
+                genz.set_hold(True)
+                genz.hide_players({"cursor"})
+                self.assertFalse((Path(temporary) / "ui.json").exists())
+                genz.set_hold(False)
+                genz.hide_players({"cursor"})
+                payload = json.loads((Path(temporary) / "ui.json").read_text(encoding="utf-8"))
+            finally:
+                if previous_home is None:
+                    os.environ.pop("GENZ_HOME", None)
+                else:
+                    os.environ["GENZ_HOME"] = previous_home
+                if previous_disable is None:
+                    os.environ.pop("GENZ_DISABLE_BROWSER", None)
+                else:
+                    os.environ["GENZ_DISABLE_BROWSER"] = previous_disable
+        self.assertEqual(payload["action"], "close")
+
+    def test_claude_and_antigravity_hooks_keep_other_entries(self) -> None:
+        settings = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo keep"}]}]}}
+        merged = install.merge_grouped_hooks(json.loads(json.dumps(settings)), r"C:\GenZ\genz.py")
+        self.assertEqual(merged["hooks"]["Stop"][0]["hooks"][0]["command"], "echo keep")
+        self.assertIn("genz.py", merged["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"])
+        removed = install.remove_grouped_hooks(json.loads(json.dumps(merged)))
+        self.assertEqual(removed["hooks"]["Stop"], [{"hooks": [{"type": "command", "command": "echo keep"}]}])
+        antigravity = {"safety-gate": {"PreToolUse": []}}
+        merged_anti = install.merge_antigravity(antigravity, r"C:\GenZ\genz.py")
+        self.assertIn("safety-gate", merged_anti)
+        self.assertIn("PreInvocation", merged_anti["genz"])
+        self.assertNotIn("genz", install.remove_antigravity(merged_anti))
+
     def test_infer_stop_without_event_name(self) -> None:
         event = genz.infer_event_name({"status": "completed", "loop_count": 0})
         self.assertEqual(event["hook_event_name"], "stop")

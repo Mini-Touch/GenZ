@@ -31,6 +31,34 @@ Send the agent a task that takes longer than 10 seconds. A parkour video should 
 
 If you hit Stop, or the turn ends, the tab closes too. If you close the tab yourself, GenZ leaves it closed until the next prompt.
 
+## Sign in to YouTube
+
+The Browser tab starts signed out. Sign in once and GenZ keeps that login in Cursor's browser profile.
+
+1. Reload Cursor after install.
+2. Open the Command Palette and run **GenZ: Sign in to YouTube**.
+3. Sign in. GenZ will not close this tab while you do that.
+4. Run **GenZ: Done signing in**.
+
+The same two steps from a terminal are `py -3 genz.py --signin` and `py -3 genz.py --signin-done`. That also opens a separate saved window for the other tools below. Sign in there too if you use them. Cursor's browser and that saved window do not share one login.
+
+## Pi, OpenCode, Codex, Claude Code, and Antigravity
+
+`install.py` connects the same open-while-working, close-when-stopped behavior to each tool it can find a home for:
+
+| Tool | What gets installed |
+| --- | --- |
+| Cursor | `~/.cursor/hooks.json` and the GenZ extension |
+| Claude Code | `~/.claude/settings.json` |
+| Codex | `~/.codex/hooks.json` |
+| Antigravity | `~/.gemini/config/hooks.json` |
+| Pi | `~/.pi/agent/extensions/genz.ts` |
+| OpenCode | `~/.config/opencode/plugins/genz.js` and `plugin/genz.js` |
+
+Those tools do not have Cursor's Browser tab. They open YouTube in a small window that uses the saved profile `%USERPROFILE%\.genz\browser-profile`. Signing in there once is remembered the next time a video opens.
+
+After installing, trust the new hook if the tool asks. In Codex that is `/hooks`. Restart Pi or OpenCode so they load the new file. Hooks you already had are left in place.
+
 ## Settings
 
 The installer creates `%USERPROFILE%\.genz\config.json` if it is not there. Edit that file. You do not need to reinstall after a change.
@@ -78,7 +106,7 @@ py -3 genz.py --close
 py -3 install.py --uninstall
 ```
 
-`--check` reports whether the extension is installed, and the current delay. `--close` closes a Browser tab that got stuck. `--uninstall` removes the GenZ hook lines and the extension. Other hooks stay in place.
+`--check` reports whether the extension is installed, and the current delay. `--close` closes a video that got stuck. `--uninstall` removes the GenZ hooks, the extension, and the Pi and OpenCode files. Other hooks stay in place. The YouTube profile under `%USERPROFILE%\.genz` is left on disk, so the login stays until you delete that folder.
 
 ## If it does not open
 
